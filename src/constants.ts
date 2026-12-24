@@ -10,7 +10,8 @@ export const TAKE_PROFIT_MIN = 0.03
 export const TAKE_PROFIT_MAX = 0.06
 export const DAILY_LOSS_PCT = 0.06
 export const SCAN_MS = 8000
-export const TICK_MS = 450
+export const FEED_MS = 5000
+export const CANDLE_MS = 20000
 export const CHART_CYCLE_MS = 5500
 
 export const AGENT_META: Record<
@@ -45,41 +46,69 @@ export function idleAgents(): AgentRow[] {
   }))
 }
 
-const SEED: Array<Omit<Market, 'changePct' | 'funding' | 'candles'>> = [
-  { id: 'btc', name: 'Bitcoin', ticker: 'BTC', maxLev: 40, price: 97840, charted: true },
-  { id: 'sol', name: 'Solana', ticker: 'SOL', maxLev: 20, price: 178.4, charted: true },
-  { id: 'hype', name: 'Hyperliquid', ticker: 'HYPE', maxLev: 10, price: 28.6, charted: true },
-  { id: 'eth', name: 'Ethereum', ticker: 'ETH', maxLev: 25, price: 3420, charted: true },
-  { id: 'zec', name: 'Zcash', ticker: 'ZEC', maxLev: 30, price: 42.8, charted: true },
-  { id: 'xrp', name: 'XRP', ticker: 'XRP', maxLev: 20, price: 2.18, charted: true },
-  { id: 'nvda', name: 'NVIDIA', ticker: 'NVDA', maxLev: 30, price: 128.4, charted: true },
-  { id: 'doge', name: 'Dogecoin', ticker: 'DOGE', maxLev: 15, price: 0.164, charted: false },
-  { id: 'bonk', name: 'Bonk', ticker: 'BONK', maxLev: 10, price: 0.000024, charted: false },
-  { id: 'wif', name: 'dogwifhat', ticker: 'WIF', maxLev: 12, price: 1.92, charted: false },
-  { id: 'pepe', name: 'Pepe', ticker: 'PEPE', maxLev: 10, price: 0.000011, charted: false },
+const SEED: Array<Omit<Market, 'changePct' | 'funding' | 'candles' | 'source' | 'sourced' | 'feedError' | 'price'>> = [
+  { id: 'btc', name: 'Bitcoin', ticker: 'BTC', maxLev: 40, charted: true },
+  { id: 'sol', name: 'Solana', ticker: 'SOL', maxLev: 20, charted: true },
+  { id: 'hype', name: 'Hyperliquid', ticker: 'HYPE', maxLev: 10, charted: true },
+  { id: 'eth', name: 'Ethereum', ticker: 'ETH', maxLev: 25, charted: true },
+  { id: 'zec', name: 'Zcash', ticker: 'ZEC', maxLev: 30, charted: true },
+  { id: 'xrp', name: 'XRP', ticker: 'XRP', maxLev: 20, charted: true },
+  { id: 'nvda', name: 'NVIDIA', ticker: 'NVDA', maxLev: 30, charted: true },
+  { id: 'doge', name: 'Dogecoin', ticker: 'DOGE', maxLev: 15, charted: false },
+  { id: 'bonk', name: 'Bonk', ticker: 'BONK', maxLev: 10, charted: false },
+  { id: 'wif', name: 'dogwifhat', ticker: 'WIF', maxLev: 12, charted: false },
+  { id: 'pepe', name: 'Pepe', ticker: 'PEPE', maxLev: 10, charted: false },
 ]
 
-function seedCandles(price: number, now: number): Market['candles'] {
-  const candles: Market['candles'] = []
-  let close = price * 0.985
-  for (let i = 48; i >= 0; i -= 1) {
-    const drift = (Math.sin(i / 3.2) * 0.6 + (Math.random() - 0.5) * 1.4) * price * 0.006
-    const open = close
-    close = Math.max(price * 0.2, open + drift)
-    const high = Math.max(open, close) * (1 + Math.random() * 0.003)
-    const low = Math.min(open, close) * (1 - Math.random() * 0.003)
-    candles.push({ t: now - i * 60_000, o: open, h: high, l: low, c: close })
-  }
-  candles[candles.length - 1].c = price
-  return candles
+export const BINANCE_SYMBOLS: Record<string, string> = {
+  btc: 'BTCUSDT',
+  eth: 'ETHUSDT',
+  sol: 'SOLUSDT',
+  hype: 'HYPEUSDT',
+  zec: 'ZECUSDT',
+  xrp: 'XRPUSDT',
+  doge: 'DOGEUSDT',
+  bonk: 'BONKUSDT',
+  wif: 'WIFUSDT',
+  pepe: 'PEPEUSDT',
 }
 
-export function createMarkets(now = Date.now()): Market[] {
+export const COINBASE_PAIRS: Record<string, string> = {
+  btc: 'BTC-USD',
+  eth: 'ETH-USD',
+  sol: 'SOL-USD',
+  hype: 'HYPE-USD',
+  zec: 'ZEC-USD',
+  xrp: 'XRP-USD',
+  doge: 'DOGE-USD',
+  bonk: 'BONK-USD',
+  wif: 'WIF-USD',
+  pepe: 'PEPE-USD',
+}
+
+export const HYPERLIQUID_COINS: Record<string, string> = {
+  btc: 'BTC',
+  eth: 'ETH',
+  sol: 'SOL',
+  hype: 'HYPE',
+  zec: 'ZEC',
+  xrp: 'XRP',
+  doge: 'DOGE',
+  wif: 'WIF',
+  bonk: 'kBONK',
+  pepe: 'kPEPE',
+}
+
+export function createMarkets(): Market[] {
   return SEED.map((item) => ({
     ...item,
+    price: 0,
     changePct: 0,
-    funding: (Math.random() - 0.5) * 0.02,
-    candles: seedCandles(item.price, now),
+    funding: 0,
+    candles: [],
+    source: null,
+    sourced: false,
+    feedError: 'esperando feed en vivo',
   }))
 }
 

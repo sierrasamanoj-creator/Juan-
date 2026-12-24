@@ -97,9 +97,14 @@ export function createInitialState(): SimState {
     startedAt: null,
     wins: 0,
     losses: 0,
+    openedTrades: 0,
     lastEquity: 0,
     walletHint: null,
     spinLines: [],
+    feedStatus: 'idle',
+    feedSources: '',
+    feedUpdatedAt: null,
+    feedError: null,
   }
 }
 
@@ -131,45 +136,80 @@ function pushLog(state: SimState, text: string, tone: TradeLog['tone']) {
   ].slice(0, 24)
 }
 
-function updateCandle(market: Market) {
-  const last = market.candles[market.candles.length - 1]
-  if (!last) return
-  last.c = market.price
-  last.h = Math.max(last.h, market.price)
-  last.l = Math.min(last.l, market.price)
-}
-
-function rollCandle(market: Market, now: number) {
-  const last = market.candles[market.candles.length - 1]
-  if (!last || now - last.t < 60_000) {
-    updateCandle(market)
-    return
-  }
-  market.candles.push({
-    t: now,
-    o: market.price,
-    h: market.price,
-    l: market.price,
-    c: market.price,
-  })
-  if (market.candles.length > 60) market.candles.shift()
-}
-
-export function tickPrices(state: SimState, shock = 1): SimState {
+export function applyLiveSnapshot(
+  state: SimState,
+  snapshot: {
+    updatedAt: number
+    quotes: Array<{
+      id: string
+      price: number
+      changePct: number
+      source: string
+      candles?: Market['candles']
+      funding?: number
+    }>
+    errors: Record<string, string>
+    sources: string[]
+    fatal: string | null
+  },
+): SimState {
   const next = clone(state)
-  const now = Date.now()
+  const byId = new Map(snapshot.quotes.map((quote) => [quote.id, quote]))
+
   for (const market of next.markets) {
-    const vol = 0.0034 * shock
-    const drift = (Math.random() - 0.5) * vol
-    const prev = market.price
-    market.price = Math.max(prev * 0.2, prev * (1 + drift))
-    market.changePct = ((market.price - prev) / prev) * 100
-    market.funding += (Math.random() - 0.5) * 0.001
-    market.funding = Math.max(-0.03, Math.min(0.03, market.funding))
-    rollCandle(market, now)
+    const quote = byId.get(market.id)
+    if (quote && quote.price > 0) {
+      market.price = quote.price
+      market.changePct = quote.changePct
+      market.source = quote.source
+      market.sourced = true
+      market.feedError = null
+      if (quote.funding !== undefined) market.funding = quote.funding
+      if (quote.candles?.length) market.candles = quote.candles.map((c) => ({ ...c }))
+      else if (market.candles.length) {
+        const last = market.candles[market.candles.length - 1]
+        last.c = quote.price
+        last.h = Math.max(last.h, quote.price)
+        last.l = Math.min(last.l, quote.price)
+      }
+    } else if (!market.sourced) {
+      market.feedError = snapshot.errors[market.id] ?? 'sin feed en vivo'
+    }
   }
+
+  const sourcedCount = next.markets.filter((market) => market.sourced).length
+  next.feedUpdatedAt = snapshot.updatedAt
+  next.feedSources = snapshot.sources.join(' · ')
+  if (snapshot.fatal || sourcedCount === 0) {
+    next.feedStatus = 'error'
+    next.feedError =
+      snapshot.fatal ?? 'El feed en vivo falló. No se inventan precios.'
+  } else if (sourcedCount < next.markets.length) {
+    next.feedStatus = 'partial'
+    const missing = next.markets
+      .filter((market) => !market.sourced)
+      .map((market) => market.ticker)
+    next.feedError = `Sin dato real: ${missing.join(', ')}`
+  } else {
+    next.feedStatus = 'live'
+    next.feedError = null
+  }
+
   next.lastEquity = equityOf(next)
+  if (next.paused || next.feedStatus === 'error') return next
   return applyRisk(next)
+}
+
+export function markFeedLoading(state: SimState): SimState {
+  if (state.feedStatus === 'live' || state.feedStatus === 'partial') return state
+  return { ...state, feedStatus: 'loading', feedError: null }
+}
+
+export function markFeedFailure(state: SimState, message: string): SimState {
+  const next = clone(state)
+  next.feedStatus = next.markets.some((market) => market.sourced) ? 'partial' : 'error'
+  next.feedError = `${message} No se inventan precios.`
+  return next
 }
 
 function closePosition(
@@ -250,11 +290,12 @@ export function pauseForDailyLoss(state: SimState): SimState {
   return next
 }
 
-function pickMarket(state: SimState): Market {
-  const ranked = [...state.markets].sort(
-    (a, b) => Math.abs(b.changePct) - Math.abs(a.changePct),
-  )
-  return ranked[state.scanIndex % ranked.length] ?? state.markets[0]
+function pickMarket(state: SimState): Market | null {
+  const ranked = state.markets
+    .filter((market) => market.sourced && market.price > 0)
+    .sort((a, b) => Math.abs(b.changePct) - Math.abs(a.changePct))
+  if (!ranked.length) return null
+  return ranked[state.scanIndex % ranked.length] ?? ranked[0]
 }
 
 function skepticVote(market: Market): { bull: number; bear: number; ok: boolean } {
@@ -268,10 +309,24 @@ export function runScan(state: SimState): SimState {
   if (state.paused || state.deposited <= 0 || state.screen !== 'perps') {
     return state
   }
+  if (state.feedStatus === 'error' || state.feedStatus === 'idle' || state.feedStatus === 'loading') {
+    const next = clone(state)
+    setAgent(next, 'scanner', 'feed en vivo no disponible')
+    setAgent(next, 'trader', 'sin fill · paper')
+    return next
+  }
   const next = clone(state)
   next.scanIndex += 1
   const market = pickMarket(next)
-  const tideNote = `funding ${market.funding >= 0 ? '+' : ''}${market.funding.toFixed(3)}% · OI ok`
+  if (!market) {
+    setAgent(next, 'scanner', 'sin mercados con precio real')
+    setAgent(next, 'trader', 'sin fill · paper')
+    return next
+  }
+  const tideNote =
+    market.funding === 0 && market.id === 'nvda'
+      ? 'funding n/d · equity'
+      : `funding ${market.funding >= 0 ? '+' : ''}${market.funding.toFixed(3)}% · OI ok`
   const vote = skepticVote(market)
   const side: Side =
     market.funding < 0 || market.changePct >= 0 ? 'long' : 'short'
@@ -340,6 +395,7 @@ export function runScan(state: SimState): SimState {
   }
   next.cash -= margin
   next.positions = [position]
+  next.openedTrades += 1
   next.chartMarketId = CHARTED_IDS.includes(market.id)
     ? market.id
     : next.chartMarketId
@@ -374,6 +430,7 @@ export function depositFake(state: SimState, amount: number): SimState {
   next.startedAt = Date.now()
   next.wins = 0
   next.losses = 0
+  next.openedTrades = 0
   next.positions = []
   next.closed = []
   next.logs = []
@@ -391,48 +448,18 @@ export function forceDailyLoss(state: SimState): SimState {
   next.paused = false
   next.pauseReport = null
 
-  if (next.positions.length === 0) {
-    const market = next.markets[0]
-    const equity = equityOf(next)
-    const leverage = Math.min(MAX_LEVERAGE, market.maxLev)
-    const maxMargin = Math.min(equity * MAX_MARGIN_FRACTION, next.cash)
-    const notional = Math.min(maxMargin * leverage, equity, next.cash * leverage)
-    const margin = notional / Math.max(leverage, 1)
-    if (margin >= 1) {
-      next.cash -= margin
-      next.positions = [
-        {
-          id: uid('pos'),
-          marketId: market.id,
-          side: 'long',
-          leverage,
-          margin,
-          notional,
-          entry: market.price,
-          slPct: 0.5,
-          tpPct: 9,
-          openedAt: Date.now(),
-          reason: 'stress diario',
-        },
-      ]
+  for (const position of [...next.positions]) {
+    if (markPrice(next, position.marketId) > 0) {
+      closePosition(next, position, 'estrés de simulación', 'stop')
     }
   }
 
-  for (let i = 0; i < 400 && dailyPnlPct(next) > -DAILY_LOSS_PCT; i += 1) {
-    for (const position of next.positions) {
-      const market = next.markets.find((m) => m.id === position.marketId)
-      if (!market) continue
-      market.price *= position.side === 'long' ? 0.999 : 1.001
-      updateCandle(market)
-    }
-    next.lastEquity = equityOf(next)
+  const target = next.dayStartEquity * (1 - DAILY_LOSS_PCT)
+  const current = equityOf(next)
+  if (current > target) {
+    next.cash = Math.max(0, next.cash - (current - target))
   }
-
-  if (dailyPnlPct(next) > -DAILY_LOSS_PCT) {
-    const target = next.dayStartEquity * (1 - DAILY_LOSS_PCT)
-    const gap = equityOf(next) - target
-    if (gap > 0) next.cash = Math.max(0, next.cash - gap)
-  }
+  pushLog(next, `${formatClock()} STRESS  paper -6% · precios reales intactos`, 'info')
   return pauseForDailyLoss(next)
 }
 

@@ -38,6 +38,20 @@ export interface Market {
   funding: number
   candles: Candle[]
   charted: boolean
+  source: string | null
+  sourced: boolean
+  feedError: string | null
+}
+
+export type FeedStatus = 'idle' | 'loading' | 'live' | 'partial' | 'error'
+
+export interface LiveQuote {
+  id: string
+  price: number
+  changePct: number
+  source: string
+  candles?: Candle[]
+  funding?: number
 }
 
 export interface Position {
@@ -99,7 +113,12 @@ export interface SimState {
   startedAt: number | null
   wins: number
   losses: number
+  openedTrades: number
   lastEquity: number
   walletHint: string | null
   spinLines: string[]
+  feedStatus: FeedStatus
+  feedSources: string
+  feedUpdatedAt: number | null
+  feedError: string | null
 }

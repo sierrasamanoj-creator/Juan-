@@ -25,7 +25,17 @@ export function Chart({ market, position }: ChartProps) {
       ctx.clearRect(0, 0, width, height)
 
       const candles = market.candles
-      if (candles.length < 2) return
+      if (candles.length < 2) {
+        ctx.fillStyle = 'rgba(255,255,255,0.55)'
+        ctx.font = '12px Inter, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.fillText(
+          market.sourced ? 'Esperando velas en vivo…' : 'Sin velas: feed no disponible',
+          width / 2,
+          height / 2,
+        )
+        return
+      }
       const lows = candles.map((c) => c.l)
       const highs = candles.map((c) => c.h)
       const min = Math.min(...lows)

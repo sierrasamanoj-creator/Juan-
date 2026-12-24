@@ -72,6 +72,13 @@ h1 { margin: 8px 0 10px; font-size: 34px; letter-spacing: -0.04em; }
 h2 { margin: 0; font-size: 22px; }
 h3 { margin: 18px 0 8px; font-size: 18px; }
 .lede, .note, .via, small { color: var(--muted); }
+.feed-line {
+  margin: 6px 0 10px;
+  font-size: 12px;
+  color: #d7c2b6;
+}
+.feed-line.error, .feed-line.partial { color: #ffb4a2; }
+.feed-line.live { color: #9be7b8; }
 .lede { line-height: 1.45; }
 .note {
   font-size: 13px;

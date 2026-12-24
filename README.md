@@ -11,6 +11,16 @@ No conecta wallets reales, no pide seed phrases ni claves privadas, no deposita 
 3. Depositar USDC ficticio (el video usaba 146).
 4. Ver el dashboard de perps: gráfico, logs y balance de paper trading.
 
+## Datos de mercado
+
+Los precios, velas y fills de paper usan fuentes públicas de solo lectura:
+
+- BTC, ETH, SOL, HYPE, ZEC, XRP, DOGE, BONK, WIF, PEPE: Binance spot (`data-api.binance.vision`), con Coinbase spot de respaldo.
+- NVIDIA: biquote NVDA.
+- Funding de Tide: Hyperliquid, cuando está disponible.
+
+La UI muestra la fuente y la hora UTC. Si el feed falla, la app lo dice y no inventa precios.
+
 ## Reglas de la simulación
 
 - Long o short, apalancamiento máximo 40x (y el tope de cada mercado).
@@ -19,7 +29,7 @@ No conecta wallets reales, no pide seed phrases ni claves privadas, no deposita 
 - Take profit entre +3% y +6%.
 - Si la pérdida diaria llega a -6%, los agentes se pausan y reportan.
 
-Los precios son un simulador local. El reloj de escaneo está acelerado (unos 8 segundos por ciclo) para poder ver trades en el navegador; el prompt sigue hablando de 15 minutos.
+El reloj de escaneo está acelerado (unos 8 segundos por ciclo) para poder ver trades en el navegador; el prompt sigue hablando de 15 minutos.
 
 ## Desarrollo
 

@@ -1,23 +1,27 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chart } from './Chart'
 import {
   AGENT_ORDER,
+  CANDLE_MS,
   CHART_CYCLE_MS,
+  FEED_MS,
   SCAN_MS,
   SPIN_LINES,
-  TICK_MS,
 } from './constants'
 import {
+  applyLiveSnapshot,
   cycleChart,
   dailyPnl,
   depositFake,
   equityOf,
   forceDailyLoss,
+  markFeedFailure,
+  markFeedLoading,
   money,
   resetSimulation,
   runScan,
-  tickPrices,
 } from './engine'
+import { fetchLiveSnapshot } from './marketData'
 import type { Screen, SimState } from './types'
 import { createInitialState } from './engine'
 
@@ -43,12 +47,18 @@ export default function App() {
   const [slide, setSlide] = useState(0)
   const [toast, setToast] = useState<string | null>(null)
   const [clock, setClock] = useState(() => new Date().toTimeString().slice(0, 5))
+  const chartIdRef = useRef('btc')
 
   const equity = equityOf(state)
   const pnl = dailyPnl(state)
   const chartMarket =
     state.markets.find((m) => m.id === state.chartMarketId) ?? state.markets[0]
   const openPosition = state.positions[0] ?? null
+  const openMarket = openPosition
+    ? state.markets.find((m) => m.id === openPosition.marketId)
+    : null
+  const tradeCount = state.openedTrades
+  const openCount = state.positions.length
   const depositAmount = Number(depositInput) || 0
 
   const showToast = (text: string) => {
@@ -92,10 +102,50 @@ export default function App() {
   }, [state.screen])
 
   useEffect(() => {
+    chartIdRef.current = state.chartMarketId
+  }, [state.chartMarketId])
+
+  useEffect(() => {
+    let cancelled = false
+    const pull = async (withCandles: boolean) => {
+      setState((s) => markFeedLoading(s))
+      try {
+        const snapshot = await fetchLiveSnapshot(chartIdRef.current, withCandles)
+        if (!cancelled) setState((s) => applyLiveSnapshot(s, snapshot))
+      } catch (error) {
+        if (!cancelled) {
+          const message =
+            error instanceof Error ? error.message : 'feed en vivo falló'
+          setState((s) => markFeedFailure(s, message))
+        }
+      }
+    }
+    void pull(true)
+    const feed = window.setInterval(() => void pull(false), FEED_MS)
+    const candles = window.setInterval(() => void pull(true), CANDLE_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(feed)
+      window.clearInterval(candles)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (state.feedStatus !== 'live' && state.feedStatus !== 'partial') return
+    let cancelled = false
+    void fetchLiveSnapshot(state.chartMarketId, true)
+      .then((snapshot) => {
+        if (!cancelled) setState((s) => applyLiveSnapshot(s, snapshot))
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [state.chartMarketId, state.feedStatus])
+
+  useEffect(() => {
     if (state.screen !== 'perps' || state.paused) return
-    const tick = window.setInterval(() => {
-      setState((s) => (s.screen === 'perps' && !s.paused ? tickPrices(s) : s))
-    }, TICK_MS)
+    if (state.feedStatus !== 'live' && state.feedStatus !== 'partial') return
     const scan = window.setInterval(() => {
       setState((s) => (s.screen === 'perps' && !s.paused ? runScan(s) : s))
     }, SCAN_MS)
@@ -106,12 +156,11 @@ export default function App() {
       setState((s) => (s.screen === 'perps' && !s.paused ? runScan(s) : s))
     }, 900)
     return () => {
-      window.clearInterval(tick)
       window.clearInterval(scan)
       window.clearInterval(chart)
       window.clearTimeout(first)
     }
-  }, [state.screen, state.paused])
+  }, [state.screen, state.paused, state.feedStatus])
 
   const connectPump = () => {
     setState((s) => ({ ...s, connecting: true }))
@@ -481,6 +530,20 @@ export default function App() {
             <p className="via">
               Trading via pump.fun · 7 perps · 7 agents · {elapsedLabel(state.startedAt)} in
             </p>
+            <p className={`feed-line ${state.feedStatus}`}>
+              {state.feedStatus === 'loading' || state.feedStatus === 'idle'
+                ? 'Cargando precios públicos en vivo…'
+                : state.feedStatus === 'error'
+                  ? state.feedError
+                  : `Datos en vivo · ${state.feedSources || 'fuente pública'} · ${
+                      state.feedUpdatedAt
+                        ? new Date(state.feedUpdatedAt).toISOString().slice(11, 19)
+                        : '--:--:--'
+                    } UTC`}
+              {state.feedStatus === 'partial' && state.feedError
+                ? ` · ${state.feedError}`
+                : ''}
+            </p>
             <div className="equity-row">
               <div className={`big-balance ${pnl >= 0 ? 'up' : 'down'}`}>
                 {balance.sign}${balance.whole}
@@ -492,7 +555,10 @@ export default function App() {
               </div>
             </div>
             <div className="stats-row">
-              <span>in {money(state.deposited)} · {state.closed.length} trades</span>
+              <span>
+                in {money(state.deposited)} · {tradeCount} trades
+                {openCount > 0 ? ` · ${openCount} open` : ''}
+              </span>
               <span className="lev">
                 {(
                   (openPosition?.notional ?? 0) / Math.max(equity, 1)
@@ -504,6 +570,9 @@ export default function App() {
               <span>
                 {pnl >= 0 ? '+' : ''}
                 {money(pnl)} · {state.wins}W {state.losses}L
+                {openPosition && openMarket
+                  ? ` · ${openPosition.side.toUpperCase()} $${openMarket.ticker}`
+                  : ''}
               </span>
               <span>{clock}</span>
             </div>
@@ -514,12 +583,17 @@ export default function App() {
                   <strong>
                     {chartMarket.name} {chartMarket.maxLev}x
                   </strong>
-                  <small>pump.fun perps · 1m · sim</small>
+                  <small>
+                    {chartMarket.source ?? 'sin fuente'} · 1m · paper
+                    {chartMarket.sourced ? '' : ' · sin dato real'}
+                  </small>
                 </div>
                 <div className="right">
-                  {chartMarket.price > 100
-                    ? chartMarket.price.toFixed(2)
-                    : chartMarket.price.toPrecision(4)}
+                  {chartMarket.sourced
+                    ? chartMarket.price > 100
+                      ? chartMarket.price.toFixed(2)
+                      : chartMarket.price.toPrecision(4)
+                    : '—'}
                   <small className={chartMarket.changePct >= 0 ? 'up' : 'down'}>
                     {chartMarket.changePct >= 0 ? '↑' : '↓'}
                     {Math.abs(chartMarket.changePct).toFixed(2)}%
@@ -569,7 +643,10 @@ export default function App() {
               >
                 Forzar pérdida diaria -6%
               </button>
-              <button onClick={() => setState((s) => runScan(s))} disabled={state.paused}>
+              <button
+                onClick={() => setState((s) => runScan(s))}
+                disabled={state.paused || (state.feedStatus !== 'live' && state.feedStatus !== 'partial')}
+              >
                 Escanear ahora
               </button>
             </div>
